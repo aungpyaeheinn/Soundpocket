@@ -4,11 +4,13 @@ import {
   Check,
   Disc3,
   Download,
+  ExternalLink,
   FileAudio,
   HardDriveDownload,
   Headphones,
   Info,
   ListMusic,
+  LoaderCircle,
   Music2,
   Pause,
   Play,
@@ -39,7 +41,17 @@ import {
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { useLibrary } from "@/hooks/use-library";
-import type { RepeatMode, Track } from "@/types/music";
+import {
+  downloadJamendoTrack,
+  searchJamendoTracks,
+  toOfflineTrack,
+} from "@/lib/jamendo";
+import type {
+  JamendoTrack,
+  PlayableTrack,
+  RepeatMode,
+  Track,
+} from "@/types/music";
 import { formatBytes, formatTime } from "@/lib/utils";
 
 type BeforeInstallPromptEvent = Event & {
@@ -55,6 +67,7 @@ function App() {
     error,
     setError,
     importFiles,
+    saveOfflineTrack,
     removeTrack,
   } = useLibrary();
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -63,6 +76,9 @@ function App() {
   const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
 
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
+  const [streamingTrack, setStreamingTrack] = useState<JamendoTrack | null>(
+    null,
+  );
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -70,6 +86,13 @@ function App() {
   const [isShuffle, setIsShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
   const [search, setSearch] = useState("");
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogTracks, setCatalogTracks] = useState<JamendoTrack[]>([]);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [isSearchingCatalog, setIsSearchingCatalog] = useState(false);
+  const [downloadingTrackId, setDownloadingTrackId] = useState<string | null>(
+    null,
+  );
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [installAvailable, setInstallAvailable] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
@@ -78,7 +101,11 @@ function App() {
   const [storageText, setStorageText] = useState("Checking device storage…");
 
   const currentTrack =
-    tracks.find((track) => track.id === currentTrackId) ?? null;
+    tracks.find((track) => track.id === currentTrackId) ??
+    (streamingTrack?.id === currentTrackId ? streamingTrack : null);
+  const hasJamendoClientId = Boolean(
+    import.meta.env.VITE_JAMENDO_CLIENT_ID?.trim(),
+  );
   const filteredTracks = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
     if (!query) return tracks;
@@ -147,20 +174,24 @@ function App() {
     };
   }, []);
 
-  const playTrack = useCallback((track: Track) => {
+  const playTrack = useCallback((track: PlayableTrack) => {
     const audio = audioRef.current;
     if (!audio) return;
 
     if (activeObjectUrlRef.current)
       URL.revokeObjectURL(activeObjectUrlRef.current);
-    const objectUrl = URL.createObjectURL(track.blob);
-    activeObjectUrlRef.current = objectUrl;
+    const isLocalTrack = "blob" in track;
+    const sourceUrl = isLocalTrack
+      ? URL.createObjectURL(track.blob)
+      : track.streamUrl;
+    activeObjectUrlRef.current = isLocalTrack ? sourceUrl : null;
 
     setCurrentTrackId(track.id);
+    setStreamingTrack(isLocalTrack ? null : track);
     setCurrentTime(0);
     setDuration(track.duration);
     audio.pause();
-    audio.src = objectUrl;
+    audio.src = sourceUrl;
     audio.load();
     void audio
       .play()
@@ -172,14 +203,15 @@ function App() {
   }, []);
 
   const nextTrack = useCallback(() => {
-    if (tracks.length === 0) return;
-    const currentIndex = tracks.findIndex(
+    const queue = streamingTrack ? catalogTracks : tracks;
+    if (queue.length === 0) return;
+    const currentIndex = queue.findIndex(
       (track) => track.id === currentTrackId,
     );
     let nextIndex = currentIndex + 1;
 
-    if (isShuffle && tracks.length > 1) {
-      const choices = tracks.filter((track) => track.id !== currentTrackId);
+    if (isShuffle && queue.length > 1) {
+      const choices = queue.filter((track) => track.id !== currentTrackId);
       const randomTrack = choices[Math.floor(Math.random() * choices.length)];
       if (randomTrack) {
         playTrack(randomTrack);
@@ -187,7 +219,7 @@ function App() {
       }
     }
 
-    if (nextIndex >= tracks.length) {
+    if (nextIndex >= queue.length) {
       if (repeatMode === "all") nextIndex = 0;
       else {
         audioRef.current?.pause();
@@ -195,34 +227,55 @@ function App() {
         return;
       }
     }
-    const next = tracks[nextIndex];
+    const next = queue[nextIndex];
     if (next) playTrack(next);
-  }, [currentTrackId, isShuffle, playTrack, repeatMode, tracks]);
+  }, [
+    catalogTracks,
+    currentTrackId,
+    isShuffle,
+    playTrack,
+    repeatMode,
+    streamingTrack,
+    tracks,
+  ]);
 
   const previousTrack = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio || tracks.length === 0) return;
+    const queue = streamingTrack ? catalogTracks : tracks;
+    if (!audio || queue.length === 0) return;
     if (audio.currentTime > 4) {
       audio.currentTime = 0;
       setCurrentTime(0);
       return;
     }
 
-    const currentIndex = tracks.findIndex(
+    const currentIndex = queue.findIndex(
       (track) => track.id === currentTrackId,
     );
+    if (currentIndex < 0) {
+      const first = queue[0];
+      if (first) playTrack(first);
+      return;
+    }
     let previousIndex = currentIndex - 1;
     if (previousIndex < 0) {
-      if (repeatMode === "all") previousIndex = tracks.length - 1;
+      if (repeatMode === "all") previousIndex = queue.length - 1;
       else {
         audio.currentTime = 0;
         setCurrentTime(0);
         return;
       }
     }
-    const previous = tracks[previousIndex];
+    const previous = queue[previousIndex];
     if (previous) playTrack(previous);
-  }, [currentTrackId, playTrack, repeatMode, tracks]);
+  }, [
+    catalogTracks,
+    currentTrackId,
+    playTrack,
+    repeatMode,
+    streamingTrack,
+    tracks,
+  ]);
 
   const togglePlayback = useCallback(() => {
     const audio = audioRef.current;
@@ -358,6 +411,48 @@ function App() {
     }
   };
 
+  const handleCatalogSearch = async () => {
+    const query = catalogQuery.trim();
+    if (!query) {
+      setCatalogError("Enter a song, artist, or genre to search.");
+      return;
+    }
+
+    setCatalogError(null);
+    setIsSearchingCatalog(true);
+    try {
+      setCatalogTracks(await searchJamendoTracks(query));
+    } catch (cause) {
+      setCatalogTracks([]);
+      setCatalogError(
+        cause instanceof Error ? cause.message : "Jamendo search failed.",
+      );
+    } finally {
+      setIsSearchingCatalog(false);
+    }
+  };
+
+  const handleCatalogDownload = async (track: JamendoTrack) => {
+    if (!track.downloadAllowed || !track.downloadUrl) return;
+
+    setCatalogError(null);
+    setDownloadingTrackId(track.id);
+    try {
+      const blob = await downloadJamendoTrack(track);
+      await saveOfflineTrack(toOfflineTrack(track, blob));
+      setNotice(`“${track.title}” is saved for offline listening.`);
+      await refreshStorageLabel();
+    } catch (cause) {
+      setCatalogError(
+        cause instanceof Error
+          ? cause.message
+          : `Could not save “${track.title}” offline.`,
+      );
+    } finally {
+      setDownloadingTrackId(null);
+    }
+  };
+
   const handleRemoveTrack = async (track: Track) => {
     try {
       if (track.id === currentTrackId) {
@@ -370,6 +465,7 @@ function App() {
           URL.revokeObjectURL(activeObjectUrlRef.current);
         activeObjectUrlRef.current = null;
         setCurrentTrackId(null);
+        setStreamingTrack(null);
         setCurrentTime(0);
         setDuration(0);
         setIsPlaying(false);
@@ -510,6 +606,182 @@ function App() {
           </div>
         )}
 
+        <Card className="mb-5 border-border/80 bg-card/80">
+          <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div className="flex items-center gap-2">
+                <Headphones size={18} className="text-primary" />
+                <CardTitle className="text-lg">Discover Jamendo music</CardTitle>
+              </div>
+              <CardDescription className="mt-1">
+                Stream online, or save tracks offline when the artist allows it.
+              </CardDescription>
+            </div>
+            <form
+              className="flex w-full gap-2 sm:max-w-md"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleCatalogSearch();
+              }}
+            >
+              <Input
+                value={catalogQuery}
+                onChange={(event) => setCatalogQuery(event.target.value)}
+                placeholder="Search songs, artists, or genres…"
+                aria-label="Search Jamendo music"
+                disabled={!hasJamendoClientId || isSearchingCatalog}
+              />
+              <Button
+                type="submit"
+                disabled={
+                  !hasJamendoClientId || isSearchingCatalog || !isOnline
+                }
+                className="shrink-0"
+              >
+                {isSearchingCatalog ? (
+                  <LoaderCircle size={16} className="animate-spin" />
+                ) : (
+                  <Search size={16} />
+                )}
+                Search
+              </Button>
+            </form>
+          </CardHeader>
+          <CardContent className="pt-0">
+            {!hasJamendoClientId && (
+              <p className="mb-4 rounded-xl border border-amber-400/20 bg-amber-400/5 px-4 py-3 text-xs leading-5 text-amber-100">
+                To enable catalog search, register at{" "}
+                <a
+                  href="https://developer.jamendo.com/v3.0"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold underline underline-offset-2"
+                >
+                  Jamendo for Developers
+                </a>{" "}
+                and set <code>VITE_JAMENDO_CLIENT_ID</code> in{" "}
+                <code>.env.local</code>. The client ID is public in a browser
+                app.
+              </p>
+            )}
+            {!isOnline && (
+              <p className="mb-4 text-xs text-muted-foreground">
+                Connect to the internet to search and stream. Your downloaded
+                library remains available offline.
+              </p>
+            )}
+            {catalogError && (
+              <p role="alert" className="mb-4 text-sm text-destructive">
+                {catalogError}
+              </p>
+            )}
+            {catalogTracks.length > 0 && (
+              <div className="divide-y divide-border/70">
+                {catalogTracks.map((track) => {
+                  const isSaved = tracks.some(
+                    (savedTrack) => savedTrack.id === track.id,
+                  );
+                  const isDownloading = downloadingTrackId === track.id;
+                  return (
+                    <div
+                      key={track.id}
+                      className="flex flex-wrap items-center gap-3 py-3 first:pt-1 last:pb-1"
+                    >
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-muted/70 text-primary">
+                        <Music2 size={18} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium">
+                          {track.title}
+                        </div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {track.artist} · {track.album} ·{" "}
+                          {formatTime(track.duration)}
+                        </div>
+                        <div className="mt-1 flex gap-3 text-[11px]">
+                          {track.licenseUrl && (
+                            <a
+                              href={track.licenseUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-primary underline-offset-2 hover:underline"
+                            >
+                              License
+                            </a>
+                          )}
+                          {track.sourceUrl && (
+                            <a
+                              href={track.sourceUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
+                            >
+                              Jamendo <ExternalLink size={11} />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <div className="ml-auto flex gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => playTrack(track)}
+                          disabled={!isOnline}
+                        >
+                          <Play size={14} fill="currentColor" />
+                          Play
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={isSaved ? "secondary" : "default"}
+                          onClick={() => void handleCatalogDownload(track)}
+                          disabled={
+                            isSaved ||
+                            !track.downloadAllowed ||
+                            isDownloading ||
+                            downloadingTrackId !== null
+                          }
+                          title={
+                            track.downloadAllowed
+                              ? undefined
+                              : "The artist has not enabled downloads for this track."
+                          }
+                        >
+                          {isDownloading ? (
+                            <LoaderCircle
+                              size={14}
+                              className="animate-spin"
+                            />
+                          ) : isSaved ? (
+                            <Check size={14} />
+                          ) : (
+                            <Download size={14} />
+                          )}
+                          {isDownloading
+                            ? "Saving…"
+                            : isSaved
+                              ? "Saved"
+                              : track.downloadAllowed
+                                ? "Save offline"
+                                : "Not downloadable"}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {catalogQuery.trim() &&
+              !isSearchingCatalog &&
+              !catalogError &&
+              catalogTracks.length === 0 && (
+                <p className="py-4 text-center text-sm text-muted-foreground">
+                  No tracks found. Try another search.
+                </p>
+              )}
+          </CardContent>
+        </Card>
+
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
           <section className="min-w-0">
             <Card className="overflow-hidden border-border/80 bg-card/80">
@@ -628,21 +900,47 @@ function App() {
                               <Music2 size={19} />
                             )}
                           </button>
-                          <button
-                            onClick={() => playTrack(track)}
-                            className="min-w-0 flex-1 text-left"
-                          >
-                            <div
-                              className={`truncate text-sm font-medium ${isCurrent ? "text-primary" : "text-foreground"}`}
+                          <div className="min-w-0 flex-1">
+                            <button
+                              onClick={() => playTrack(track)}
+                              className="w-full min-w-0 text-left"
                             >
-                              {track.title}
-                            </div>
-                            <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                              {track.artist}{" "}
-                              <span className="px-1 text-border">·</span>{" "}
-                              {track.fileName}
-                            </div>
-                          </button>
+                              <div
+                                className={`truncate text-sm font-medium ${isCurrent ? "text-primary" : "text-foreground"}`}
+                              >
+                                {track.title}
+                              </div>
+                              <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                                {track.artist}{" "}
+                                <span className="px-1 text-border">·</span>{" "}
+                                {track.fileName}
+                              </div>
+                            </button>
+                            {(track.licenseUrl || track.sourceUrl) && (
+                              <div className="mt-1 flex gap-3 text-[10px]">
+                                {track.licenseUrl && (
+                                  <a
+                                    href={track.licenseUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-primary underline-offset-2 hover:underline"
+                                  >
+                                    License
+                                  </a>
+                                )}
+                                {track.sourceUrl && (
+                                  <a
+                                    href={track.sourceUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
+                                  >
+                                    Jamendo source <ExternalLink size={10} />
+                                  </a>
+                                )}
+                              </div>
+                            )}
+                          </div>
                           <div className="hidden text-xs tabular-nums text-muted-foreground sm:block">
                             {formatTime(track.duration)}
                           </div>
@@ -698,7 +996,9 @@ function App() {
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-base">Now playing</CardTitle>
                   <span className="rounded-full border border-primary/20 bg-primary/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.13em] text-primary">
-                    Local audio
+                    {streamingTrack?.id === currentTrackId
+                      ? "Jamendo stream"
+                      : "Local audio"}
                   </span>
                 </div>
               </CardHeader>

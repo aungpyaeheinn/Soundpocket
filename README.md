@@ -47,10 +47,26 @@ The production build is written to `dist/`.
 
 Open the installed app once while online so its app shell can be cached. Then use **Add music** to select audio files stored on the phone. After import, turn on Airplane Mode and test playback before going out.
 
+## Discover and save Jamendo tracks
+
+SoundPocket can search Jamendo's catalog and stream tracks while online. To enable it:
+
+1. Register an app at [Jamendo for Developers](https://developer.jamendo.com/v3.0) and obtain a client ID.
+2. Create `.env.local` in the project root and add:
+
+   ```text
+   VITE_JAMENDO_CLIENT_ID=your_client_id
+   ```
+
+3. Restart the dev server or rebuild/redeploy the app.
+
+The client ID is public in a browser app; do not put private credentials in `VITE_` variables. Offline saving is offered only when Jamendo's API says the artist allows downloads. Track licenses and attribution still apply; review them on Jamendo before reuse. Tracks saved this way are stored in the same on-device library as imported files.
+
 ## Important notes
 
 - Import the audio files on the phone itself. Files imported on your computer are not automatically copied to your phone.
-- This app does not download copyrighted songs from streaming services. Import audio files you already have permission to use.
+- Jamendo online search and streaming require an internet connection. Only tracks that Jamendo marks as downloadable can be saved for offline listening.
+- Follow Jamendo's API terms and each track's license, including any attribution or non-commercial requirements.
 - Browser storage can be cleared by the user or the operating system, and storage limits vary by device/browser. Keep your original music files backed up elsewhere.
 - Background playback and lock-screen controls depend on browser and operating-system support. The app uses the Media Session API where available, but a web app cannot guarantee identical behavior to a native music app on every phone.
 - Some audio formats may not be supported by a particular browser/device even if the file picker allows selecting them.

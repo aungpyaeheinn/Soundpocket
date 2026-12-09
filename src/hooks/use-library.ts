@@ -61,5 +61,15 @@ export function useLibrary() {
     await refresh()
   }, [refresh])
 
-  return { tracks, isLoading, isImporting, error, setError, importFiles, removeTrack, refresh }
+  const saveOfflineTrack = useCallback(async (track: Track) => {
+    await saveTracks([track])
+    await refresh()
+    try {
+      await navigator.storage?.persist?.()
+    } catch {
+      // The browser may decline persistent storage. The tracks remain in IndexedDB for now.
+    }
+  }, [refresh])
+
+  return { tracks, isLoading, isImporting, error, setError, importFiles, saveOfflineTrack, removeTrack, refresh }
 }
