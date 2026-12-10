@@ -1162,6 +1162,14 @@ function App() {
             </Card>
           </aside>
         </div>
+
+        <footer className="mt-10 border-t border-border/70 py-5 text-center text-xs text-muted-foreground">
+          <p>
+            SoundPocket™ <span className="px-1 text-border">·</span> Created
+            by Aung Pyae Hein <span className="px-1 text-border">·</span> ©{" "}
+            {new Date().getFullYear()}
+          </p>
+        </footer>
       </div>
 
       <div className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-border/80 bg-background/90 px-4 pt-3 shadow-[0_-14px_40px_rgba(0,0,0,0.25)] backdrop-blur-2xl sm:px-6">
