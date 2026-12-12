@@ -40,14 +40,21 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
+import { OnlineMusic } from "@/components/online-music";
 import { useLibrary } from "@/hooks/use-library";
+import {
+  downloadAudiusTrack,
+  toOfflineAudiusTrack,
+} from "@/lib/audius";
 import {
   downloadJamendoTrack,
   searchJamendoTracks,
   toOfflineTrack,
 } from "@/lib/jamendo";
 import type {
+  AudiusTrack,
   JamendoTrack,
+  OnlineTrack,
   PlayableTrack,
   RepeatMode,
   Track,
@@ -72,11 +79,13 @@ function App() {
   } = useLibrary();
   const audioRef = useRef<HTMLAudioElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const youtubeFrameRef = useRef<HTMLIFrameElement>(null);
+  const youtubePauseRef = useRef<(() => void) | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
 
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
-  const [streamingTrack, setStreamingTrack] = useState<JamendoTrack | null>(
+  const [streamingTrack, setStreamingTrack] = useState<OnlineTrack | null>(
     null,
   );
   const [isPlaying, setIsPlaying] = useState(false);
@@ -88,6 +97,7 @@ function App() {
   const [search, setSearch] = useState("");
   const [catalogQuery, setCatalogQuery] = useState("");
   const [catalogTracks, setCatalogTracks] = useState<JamendoTrack[]>([]);
+  const [audiusTracks, setAudiusTracks] = useState<AudiusTrack[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [isSearchingCatalog, setIsSearchingCatalog] = useState(false);
   const [downloadingTrackId, setDownloadingTrackId] = useState<string | null>(
@@ -178,6 +188,7 @@ function App() {
     const audio = audioRef.current;
     if (!audio) return;
 
+    youtubePauseRef.current?.();
     if (activeObjectUrlRef.current)
       URL.revokeObjectURL(activeObjectUrlRef.current);
     const isLocalTrack = "blob" in track;
@@ -203,7 +214,12 @@ function App() {
   }, []);
 
   const nextTrack = useCallback(() => {
-    const queue = streamingTrack ? catalogTracks : tracks;
+    const queue =
+      streamingTrack?.provider === "audius"
+        ? audiusTracks
+        : streamingTrack?.provider === "jamendo"
+          ? catalogTracks
+          : tracks;
     if (queue.length === 0) return;
     const currentIndex = queue.findIndex(
       (track) => track.id === currentTrackId,
@@ -232,6 +248,7 @@ function App() {
   }, [
     catalogTracks,
     currentTrackId,
+    audiusTracks,
     isShuffle,
     playTrack,
     repeatMode,
@@ -241,7 +258,12 @@ function App() {
 
   const previousTrack = useCallback(() => {
     const audio = audioRef.current;
-    const queue = streamingTrack ? catalogTracks : tracks;
+    const queue =
+      streamingTrack?.provider === "audius"
+        ? audiusTracks
+        : streamingTrack?.provider === "jamendo"
+          ? catalogTracks
+          : tracks;
     if (!audio || queue.length === 0) return;
     if (audio.currentTime > 4) {
       audio.currentTime = 0;
@@ -271,6 +293,7 @@ function App() {
   }, [
     catalogTracks,
     currentTrackId,
+    audiusTracks,
     playTrack,
     repeatMode,
     streamingTrack,
@@ -453,6 +476,35 @@ function App() {
     }
   };
 
+  const handleAudiusDownload = async (track: AudiusTrack) => {
+    if (!track.downloadAllowed) {
+      throw new Error("The artist has not enabled downloads for this track.");
+    }
+
+    const blob = await downloadAudiusTrack(track);
+    await saveOfflineTrack(toOfflineAudiusTrack(track, blob));
+    setNotice(`“${track.title}” is saved for offline listening.`);
+    await refreshStorageLabel();
+  };
+
+  const handleSelectYouTubeVideo = () => {
+    const audio = audioRef.current;
+    audio?.pause();
+    if (audio) {
+      audio.removeAttribute("src");
+      audio.load();
+    }
+    if (activeObjectUrlRef.current) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
+    }
+    setCurrentTrackId(null);
+    setStreamingTrack(null);
+    setCurrentTime(0);
+    setDuration(0);
+    setIsPlaying(false);
+  };
+
   const handleRemoveTrack = async (track: Track) => {
     try {
       if (track.id === currentTrackId) {
@@ -528,16 +580,16 @@ function App() {
       />
 
       <div className="mx-auto max-w-7xl px-4 pb-44 pt-5 sm:px-6 lg:px-8 lg:pt-8">
-        <header className="flex items-center justify-between gap-3 border-b border-border/70 pb-5">
+        <header className="flex items-center justify-between gap-2 border-b border-border/70 pb-4 sm:gap-3 sm:pb-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg shadow-primary/15">
-              <AudioLines size={23} strokeWidth={2.4} />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg shadow-primary/15 sm:h-11 sm:w-11">
+              <AudioLines size={21} strokeWidth={2.4} />
             </div>
-            <div>
-              <div className="text-base font-bold tracking-[0.12em]">
+            <div className="min-w-0">
+              <div className="text-sm font-bold tracking-[0.1em] sm:text-base sm:tracking-[0.12em]">
                 SOUNDPOCKET
               </div>
-              <div className="text-[11px] font-medium tracking-[0.18em] text-muted-foreground">
+              <div className="whitespace-nowrap text-[8px] font-medium tracking-[0.08em] text-muted-foreground sm:text-[11px] sm:tracking-[0.18em]">
                 YOUR MUSIC. YOUR DEVICE.
               </div>
             </div>
@@ -606,7 +658,20 @@ function App() {
           </div>
         )}
 
-        <Card className="mb-5 border-border/80 bg-card/80">
+        <div className="flex flex-col">
+          <div className="order-2 lg:order-1">
+            <OnlineMusic
+              savedTrackIds={new Set(tracks.map((track) => track.id))}
+              onPlayAudiusTrack={playTrack}
+              onSaveAudiusTrack={handleAudiusDownload}
+              onAudiusTracksChange={setAudiusTracks}
+              onSelectYouTubeVideo={handleSelectYouTubeVideo}
+              youtubeFrameRef={youtubeFrameRef}
+              youtubePauseRef={youtubePauseRef}
+            />
+          </div>
+
+        <Card className="order-3 mb-5 border-border/80 bg-card/80 lg:order-2">
           <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
@@ -782,8 +847,8 @@ function App() {
           </CardContent>
         </Card>
 
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <section className="min-w-0">
+        <div className="order-1 flex flex-col gap-5 lg:order-3 lg:grid lg:grid-cols-[minmax(0,1fr)_340px]">
+          <section className="order-2 min-w-0 lg:order-none">
             <Card className="overflow-hidden border-border/80 bg-card/80">
               <CardHeader className="gap-4 pb-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -990,14 +1055,16 @@ function App() {
             </div>
           </section>
 
-          <aside className="space-y-5">
+          <aside className="order-1 space-y-5 lg:order-none">
             <Card className="overflow-hidden border-border/80 bg-card/80">
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-base">Now playing</CardTitle>
                   <span className="rounded-full border border-primary/20 bg-primary/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.13em] text-primary">
                     {streamingTrack?.id === currentTrackId
-                      ? "Jamendo stream"
+                      ? streamingTrack.provider === "audius"
+                        ? "Audius stream"
+                        : "Jamendo stream"
                       : "Local audio"}
                   </span>
                 </div>
@@ -1038,7 +1105,7 @@ function App() {
                     aria-label="Seek through track"
                   />
                 </div>
-                <div className="mt-5 flex items-center justify-center gap-5">
+                <div className="mt-5 flex items-center justify-center gap-2 min-[360px]:gap-4 sm:gap-5">
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -1162,6 +1229,7 @@ function App() {
             </Card>
           </aside>
         </div>
+        </div>
 
         <footer className="mt-10 border-t border-border/70 py-5 text-center text-xs text-muted-foreground">
           <p>
@@ -1169,6 +1237,14 @@ function App() {
             by Aung Pyae Hein <span className="px-1 text-border">·</span> ©{" "}
             {new Date().getFullYear()}
           </p>
+          <nav aria-label="Legal" className="mt-2 flex justify-center gap-4">
+            <a href="/privacy.html" className="hover:text-primary">
+              Privacy Policy
+            </a>
+            <a href="/terms.html" className="hover:text-primary">
+              Terms of Use
+            </a>
+          </nav>
         </footer>
       </div>
 
@@ -1180,7 +1256,7 @@ function App() {
               style={{ width: `${progress}%` }}
             />
           </div>
-          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 pb-1">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 pb-1 sm:gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
                 {currentTrack ? <Disc3 size={19} /> : <Music2 size={19} />}
@@ -1201,9 +1277,8 @@ function App() {
                 aria-label="Previous"
                 onClick={previousTrack}
                 disabled={!currentTrack}
-                className="hidden sm:inline-flex"
               >
-                <SkipBack size={17} />
+                <SkipBack size={15} />
               </Button>
               <Button
                 variant="secondary"
@@ -1224,9 +1299,8 @@ function App() {
                 aria-label="Next"
                 onClick={nextTrack}
                 disabled={!currentTrack}
-                className="hidden sm:inline-flex"
               >
-                <SkipForward size={17} />
+                <SkipForward size={15} />
               </Button>
             </div>
             <div className="flex items-center justify-end gap-2 text-[11px] text-muted-foreground">

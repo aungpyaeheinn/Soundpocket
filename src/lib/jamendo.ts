@@ -86,6 +86,7 @@ function parseTrack(value: unknown): JamendoTrack | null {
 
   return {
     id: `jamendo-${id}`,
+    provider: 'jamendo',
     title: value.name,
     artist: value.artist_name,
     album: typeof value.album_name === 'string' ? value.album_name : 'Jamendo',
